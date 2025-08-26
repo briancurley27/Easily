@@ -7,12 +7,18 @@ from zoneinfo import ZoneInfo
 import sqlite3, os, re, uuid, json, logging
 from openai import OpenAI
 from sqlalchemy.pool import NullPool
-from sqlalchemy import func
+from sqlalchemy import func, text
 
-# Only load .env if not on Render
-if os.environ.get("RENDER") != "true":
-    from dotenv import load_dotenv
-    load_dotenv()
+# Only load .env if not on Render (ensure we load from project root)
+import os
+from pathlib import Path
+
+if os.getenv("RENDER") != "true":
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env")
+    except Exception as e:
+        print(f"[warn] dotenv not loaded: {e}")
 
 from extensions import db, login_manager
 
@@ -22,12 +28,22 @@ app = Flask(__name__, instance_relative_config=True, template_folder="Templates"
 
 # ---------------- CONFIG ---------------- #
 app.config['SECRET_KEY'] = os.environ.get('FLASK_SECRET_KEY', 'your-secret-key')
-app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL')
+
+# Use Supabase via DATABASE_URL everywhere (local + Render)
+_db_url = os.environ.get('DATABASE_URL')
+if not _db_url:
+    raise RuntimeError("DATABASE_URL is not set. Point it at your Supabase Postgres URI.")
+
+# Ensure SSL required (Supabase) if not present
+if _db_url.startswith('postgres') and 'sslmode=' not in _db_url:
+    _db_url += ('&' if '?' in _db_url else '?') + 'sslmode=require'
+
+app.config['SQLALCHEMY_DATABASE_URI'] = _db_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['SESSION_TYPE'] = 'filesystem'
 app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
-    "poolclass": NullPool,
-    "connect_args": {"connect_timeout": 5}
+    'poolclass': NullPool,
+    'connect_args': {'connect_timeout': 5},
 }
 
 # Flask-Session fix
@@ -127,6 +143,15 @@ def strip_json_mentions(text):
         if 'json' not in line.lower():
             lines.append(line)
     return '\n'.join(lines)
+
+@app.cli.command("repair-foodlog-seq")
+def repair_foodlog_seq():
+    """Sync public.food_log_id_seq to MAX(id) so next insert won't collide."""
+    with app.app_context():
+        max_id = db.session.execute(text("SELECT COALESCE(MAX(id),0) FROM public.food_log")).scalar()
+        db.session.execute(text("SELECT setval('public.food_log_id_seq'::regclass, :n, true)"), {"n": max_id})
+        db.session.commit()
+        print(f"Set sequence to {max_id}; next insert will use {max_id + 1}")
 
 # ---------------- ROUTES ---------------- #
 @app.route('/', methods=['GET', 'POST'])

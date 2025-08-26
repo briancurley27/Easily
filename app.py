@@ -4,9 +4,10 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from flask_session import Session
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-import sqlite3, os, re, uuid, json
+import sqlite3, os, re, uuid, json, logging
 from openai import OpenAI
 from sqlalchemy.pool import NullPool
+from sqlalchemy import func
 
 # Only load .env if not on Render
 if os.environ.get("RENDER") != "true":
@@ -14,6 +15,8 @@ if os.environ.get("RENDER") != "true":
     load_dotenv()
 
 from extensions import db, login_manager
+
+logging.basicConfig(level=logging.WARNING)
 
 app = Flask(__name__, instance_relative_config=True, template_folder="Templates")
 
@@ -65,7 +68,10 @@ def get_today():
     return datetime.now().strftime('%Y-%m-%d')
 
 def normalize_calories(value):
-    """Return a numeric calorie estimate from numbers or ranges."""
+    """Return a numeric calorie estimate from numbers or ranges.
+
+    Logs and returns ``None`` when the value cannot be parsed.
+    """
     if isinstance(value, (int, float)):
         return float(value)
     if isinstance(value, str):
@@ -78,8 +84,10 @@ def normalize_calories(value):
         try:
             return float(value)
         except ValueError:
-            return 0.0
-    return 0.0
+            logging.warning("Malformed calorie value: %r", value)
+            return None
+    logging.warning("Unsupported calorie value type: %r", type(value))
+    return None
 
 @app.template_filter('format_entry')
 def format_entry(quantity, food_name):
@@ -230,18 +238,19 @@ def add():
 @app.route('/history')
 @login_required
 def history():
-    entries = FoodLog.query.filter_by(user_id=current_user.id).all()
-    totals_by_date = {}
-    for entry in entries:
-        totals_by_date.setdefault(entry.date, 0)
-        totals_by_date[entry.date] += entry.calories
+    results = (
+        db.session.query(FoodLog.date, func.sum(FoodLog.calories))
+        .filter(FoodLog.user_id == current_user.id)
+        .group_by(FoodLog.date)
+        .order_by(FoodLog.date)
+        .all()
+    )
 
-    daily_totals_list = sorted(totals_by_date.items())
     chart_data = {
-        datetime.strptime(date, "%Y-%m-%d").strftime("%A, %B %d"): cal
-        for date, cal in daily_totals_list
+        datetime.strptime(date, "%Y-%m-%d").strftime("%A, %B %d"): total
+        for date, total in results
     }
-    return render_template("history.html", daily_totals=daily_totals_list, chart_data=chart_data)
+    return render_template("history.html", daily_totals=results, chart_data=chart_data)
 
 @app.route('/day/<date>')
 @login_required

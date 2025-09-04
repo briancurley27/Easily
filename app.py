@@ -195,6 +195,7 @@ def index():
 
     if user_input:
         session['messages'].append({"role": "user", "content": user_input})
+        gpt_reply = ""
         try:
             response = client.chat.completions.create(
                 model="gpt-4",
@@ -211,7 +212,8 @@ def index():
                 parsed_foods = json.loads(food_json)  # do NOT skip 0-calorie items
         except Exception as e:
             print("JSON parse error:", e)
-            print("GPT reply was:", gpt_reply)
+            if gpt_reply:
+                print("GPT reply was:", gpt_reply)
             session['messages'].append({"role": "assistant", "content": "Sorry, there was a problem generating a response."})
 
     return render_template(
